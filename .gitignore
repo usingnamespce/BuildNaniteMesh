@@ -1,0 +1,10 @@
+# CMake / IDE output
+/build/
+/out/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeUserPresets.json
+/.vs/
+/__pycache__/
+*.obj

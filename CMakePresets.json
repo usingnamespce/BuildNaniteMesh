@@ -1,0 +1,15 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "msvc-x64",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/msvc-x64"
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "msvc-x64", "configuration": "Debug" },
+    { "name": "release", "configurePreset": "msvc-x64", "configuration": "Release" }
+  ]
+}
