@@ -7,6 +7,11 @@
 
 namespace nanite::detail {
 
+constexpr std::uint32_t file_magic = 0x4D4E414Eu; // "NANM"
+constexpr std::uint32_t file_version = 1u;
+constexpr std::uint32_t file_header_size = 80u;   // 5 * 16 bytes
+constexpr std::uint32_t file_flag_ccw_outward = 1u << 0;
+
 constexpr std::uint32_t max_triangles = 128;
 constexpr std::uint32_t max_vertices = 256;
 constexpr std::uint32_t max_clusters_per_page = 256;
@@ -51,6 +56,6 @@ using Node = std::array<Slice, 4>;
 [[nodiscard]] float half_value(std::uint16_t bits);
 [[nodiscard]] Cluster make_cluster(const Mesh& mesh, std::span<const std::uint32_t> faces);
 [[nodiscard]] BuildResult encode(std::span<const Cluster> clusters, std::span<const Page> pages,
-                                 std::span<const Node> nodes);
+                                 std::span<const Node> nodes, Box mesh_bounds, bool ccw_outward);
 
 } // namespace nanite::detail

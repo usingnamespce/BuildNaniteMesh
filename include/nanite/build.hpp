@@ -21,11 +21,13 @@ struct BuildSettings {
 };
 
 struct BuildResult {
-    std::vector<std::uint8_t> mesh_bytes;
-    std::vector<std::uint8_t> bvh_bytes;
+    // Complete single-file .nanitemesh v1 binary payload (80-byte header + BVH + ClusterPageData).
+    std::vector<std::uint8_t> bytes;
     std::uint32_t pages = 0;
     std::uint32_t clusters = 0;
     std::uint32_t nodes = 0;
+    std::uint32_t max_bvh_depth = 0;
+    bool ccw_outward = false;
 };
 
 // Keeps input coordinates and winding. Throws on invalid or unrepresentable input.

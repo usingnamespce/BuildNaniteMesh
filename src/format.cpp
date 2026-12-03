@@ -27,6 +27,17 @@ std::pair<Position, Position> center_extent(Box box) {
     return {center, extent};
 }
 
+std::uint32_t compute_bvh_depth(std::span<const Node> nodes, std::uint32_t node_idx, std::uint32_t depth) {
+    if (node_idx >= nodes.size()) return depth;
+    std::uint32_t max_d = depth;
+    for (const auto& s : nodes[node_idx]) {
+        if (s.tag == internal_tag) {
+            max_d = std::max(max_d, compute_bvh_depth(nodes, s.ref, depth + 1));
+        }
+    }
+    return max_d;
+}
+
 struct Bytes {
     std::vector<std::uint8_t>& data;
     [[nodiscard]] std::uint32_t offset() const {
@@ -112,45 +123,85 @@ Cluster make_cluster(const Mesh& mesh, std::span<const std::uint32_t> faces) {
     return cluster;
 }
 
-BuildResult encode(std::span<const Cluster> clusters, std::span<const Page> pages, std::span<const Node> nodes) {
+BuildResult encode(std::span<const Cluster> clusters, std::span<const Page> pages,
+                   std::span<const Node> nodes, Box mesh_bounds, bool ccw_outward) {
     if (pages.empty() || pages.size() > max_pages || nodes.empty() ||
         nodes.size() > std::numeric_limits<std::uint32_t>::max() / 208)
         throw std::overflow_error("Page or hierarchy count exceeds format limits");
+
     BuildResult result;
     result.pages = static_cast<std::uint32_t>(pages.size());
     result.clusters = static_cast<std::uint32_t>(clusters.size());
     result.nodes = static_cast<std::uint32_t>(nodes.size());
-    Bytes mesh{result.mesh_bytes};
-    mesh.word(result.pages);
-    for (std::size_t i = 0; i < pages.size(); ++i) mesh.word(0);
+    result.max_bvh_depth = compute_bvh_depth(nodes, 0, 0);
+    result.ccw_outward = ccw_outward;
+
+    Bytes out{result.bytes};
+
+    // 1. 80-byte NaniteFileHeader (little-endian, 16-byte aligned)
+    const std::uint32_t flags = ccw_outward ? file_flag_ccw_outward : 0u;
+    const std::uint32_t bvh_offset = file_header_size;
+    const std::uint32_t bvh_size_bytes = result.nodes * 208u;
+    const std::uint32_t page_data_offset = bvh_offset + bvh_size_bytes;
+
+    out.word(file_magic);          // 0
+    out.word(file_version);        // 4
+    out.word(flags);               // 8
+    out.word(result.max_bvh_depth);// 12
+
+    out.word(bvh_offset);          // 16
+    out.word(bvh_size_bytes);      // 20
+    out.word(page_data_offset);    // 24
+    out.word(0u);                  // 28: pageDataSizeBytes (patched after writing section)
+
+    out.word(result.nodes);        // 32
+    out.word(result.pages);        // 36
+    out.word(result.clusters);     // 40
+    out.word(0u);                  // 44: reserved0
+
+    out.position(mesh_bounds.min); // 48..59
+    out.word(0u);                  // 60: reserved1
+    out.position(mesh_bounds.max); // 64..75
+    out.word(0u);                  // 76: reserved2 (total = 80 bytes)
+
+    // 2. Section 1: BVH / Hierarchy Payload (nodeCount * 208 bytes, 16-byte aligned)
+    for (const auto& node : nodes) {
+        for (const auto& s : node) { out.position(s.lod_bounds.center); out.scalar(s.lod_bounds.radius); }
+        for (const auto& s : node) { out.position(center_extent(s.bounds).first); out.pair(s.min_error, s.max_parent_error); }
+        for (const auto& s : node) { out.position(center_extent(s.bounds).second); out.word(s.ref); }
+        for (const auto& s : node) out.word(s.tag);
+    }
+
+    // 3. Section 2: Cluster Page Payload (page offsets relative to page_data_offset)
+    const std::uint32_t page_sec_start = out.offset();
+    out.word(result.pages);
+    for (std::size_t i = 0; i < pages.size(); ++i) out.word(0u);
     for (std::size_t i = 0; i < pages.size(); ++i) {
         const auto& page = pages[i];
         if (page.empty() || page.size() > max_clusters_per_page) throw std::logic_error("Invalid page size");
-        const auto page_at = mesh.offset();
-        mesh.patch(4 + 4 * i, page_at);
-        mesh.word(static_cast<std::uint32_t>(page.size()));
-        for (std::size_t j = 0; j < page.size(); ++j) mesh.word(0);
-        const auto base = mesh.offset();
+        const auto page_at = out.offset();
+        out.patch(page_sec_start + 4 + 4 * i, page_at - page_sec_start);
+        out.word(static_cast<std::uint32_t>(page.size()));
+        for (std::size_t j = 0; j < page.size(); ++j) out.word(0u);
+        const auto base = out.offset();
         for (std::size_t j = 0; j < page.size(); ++j) {
-            mesh.patch(page_at + 4 + 4 * j, mesh.offset() - base);
+            out.patch(page_at + 4 + 4 * j, out.offset() - base);
             if (page[j] >= clusters.size()) throw std::logic_error("Invalid cluster ID");
             const auto& c = clusters[page[j]];
-            mesh.word(static_cast<std::uint32_t>(28 + 12 * c.mesh.positions.size()));
-            mesh.word(static_cast<std::uint32_t>(3 * c.mesh.triangles.size()));
-            mesh.position(c.lod_bounds.center);
-            mesh.scalar(c.lod_bounds.radius);
-            mesh.pair(c.lod_error, c.edge_length);
-            for (auto p : c.mesh.positions) mesh.position(p);
-            for (auto tri : c.mesh.triangles) for (auto index : tri) mesh.word(index);
+            out.word(static_cast<std::uint32_t>(28 + 12 * c.mesh.positions.size()));
+            out.word(static_cast<std::uint32_t>(3 * c.mesh.triangles.size()));
+            out.position(c.lod_bounds.center);
+            out.scalar(c.lod_bounds.radius);
+            out.pair(c.lod_error, c.edge_length);
+            for (auto p : c.mesh.positions) out.position(p);
+            for (auto tri : c.mesh.triangles) for (auto index : tri) out.word(index);
         }
     }
-    Bytes bvh{result.bvh_bytes};
-    for (const auto& node : nodes) {
-        for (const auto& s : node) { bvh.position(s.lod_bounds.center); bvh.scalar(s.lod_bounds.radius); }
-        for (const auto& s : node) { bvh.position(center_extent(s.bounds).first); bvh.pair(s.min_error, s.max_parent_error); }
-        for (const auto& s : node) { bvh.position(center_extent(s.bounds).second); bvh.word(s.ref); }
-        for (const auto& s : node) bvh.word(s.tag);
-    }
+
+    // Patch pageDataSizeBytes in header (offset 28)
+    const std::uint32_t page_data_size = out.offset() - page_sec_start;
+    out.patch(28, page_data_size);
+
     return result;
 }
 

@@ -28,17 +28,40 @@ void validate(const Mesh& mesh) {
     }
 }
 
+bool detect_ccw_outward(const Mesh& mesh, const detail::Box& bounds) {
+    const double cx = 0.5 * (double(bounds.min[0]) + bounds.max[0]);
+    const double cy = 0.5 * (double(bounds.min[1]) + bounds.max[1]);
+    const double cz = 0.5 * (double(bounds.min[2]) + bounds.max[2]);
+    double signed_vol6 = 0.0;
+    for (const auto& tri : mesh.triangles) {
+        const auto& a = mesh.positions[tri[0]];
+        const auto& b = mesh.positions[tri[1]];
+        const auto& c = mesh.positions[tri[2]];
+        const double ax = a[0] - cx, ay = a[1] - cy, az = a[2] - cz;
+        const double bx = b[0] - cx, by = b[1] - cy, bz = b[2] - cz;
+        const double cxp = c[0] - cx, cyp = c[1] - cy, czp = c[2] - cz;
+        const double nx = by * czp - bz * cyp;
+        const double ny = bz * cxp - bx * czp;
+        const double nz = bx * cyp - by * cxp;
+        signed_vol6 += ax * nx + ay * ny + az * nz;
+    }
+    return signed_vol6 > 0.0;
+}
+
 } // namespace
 
 BuildResult build(const Mesh& mesh, BuildSettings settings) {
     using namespace detail;
     validate(mesh);
+    const Box mesh_bounds = box_of(mesh.positions);
+    const bool ccw_outward = detect_ccw_outward(mesh, mesh_bounds);
+
     auto clusters = cluster_mesh(mesh, settings.locality_links);
     if (!settings.mip0_only) {
         auto dag = build_dag(std::move(clusters), settings.locality_links);
         std::vector<Group> groups;
         for (auto& reduction : dag.reductions) groups.push_back(std::move(reduction.inputs));
-        return layout(dag.clusters, groups, settings.bvh_lod_prune);
+        return layout(dag.clusters, groups, settings.bvh_lod_prune, mesh_bounds, ccw_outward);
     }
     std::vector<Group> groups;
     for (Id i = 0; i < clusters.size();) {
@@ -52,7 +75,7 @@ BuildResult build(const Mesh& mesh, BuildSettings settings) {
         group.lod_bounds = sphere_of(bounds);
         groups.push_back(std::move(group));
     }
-    return layout(clusters, groups, false);
+    return layout(clusters, groups, false, mesh_bounds, ccw_outward);
 }
 
 } // namespace nanite

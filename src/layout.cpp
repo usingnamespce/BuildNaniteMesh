@@ -78,7 +78,8 @@ Id make_node(std::span<Slice> slices, std::vector<Node>& nodes, bool prune, Id i
 
 } // namespace
 
-BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> groups, bool prune) {
+BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> groups,
+                   bool prune, Box mesh_bounds, bool ccw_outward) {
     if (clusters.size() > max_candidate_clusters)
         throw std::overflow_error("Cluster count exceeds renderer candidate capacity for one instance");
     std::vector<Page> pages(1);
@@ -126,7 +127,7 @@ BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> gro
     if (leaves.empty() || std::find(packed.begin(), packed.end(), false) != packed.end())
         throw std::logic_error("Hierarchy does not cover all clusters");
     make_node(leaves, nodes, prune, 0);
-    return encode(clusters, pages, nodes);
+    return encode(clusters, pages, nodes, mesh_bounds, ccw_outward);
 }
 
 } // namespace nanite::detail

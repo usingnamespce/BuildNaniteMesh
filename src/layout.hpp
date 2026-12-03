@@ -13,6 +13,7 @@ struct Group {
 };
 
 [[nodiscard]] Box unite(Box a, Box b);
-[[nodiscard]] BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> groups, bool prune);
+[[nodiscard]] BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> groups,
+                                 bool prune, Box mesh_bounds, bool ccw_outward);
 
 } // namespace nanite::detail

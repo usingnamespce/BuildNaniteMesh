@@ -1,6 +1,6 @@
 # BuildNaniteMesh
 
-BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角化的静态 OBJ 转成 `.nanitemesh`（分页后的 cluster 几何数据）和 `.bvh`（层次剔除数据），供配套的 Vulkan 渲染器 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 直接读取。工程用 CMake 构建，以 UE 5.3.2 的静态网格 Nanite 构建路径为算法参考，输入和输出由本项目独立处理。
+BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角化的静态 OBJ 编译成单个自描述的 `.nanitemesh` 容器文件（内含 80 字节文件头、层次剔除 BVH 段与分页后的 Cluster 几何段），供配套的 Vulkan 渲染器 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 直接读取。工程用 CMake 构建，以 UE 5.3.2 的静态网格 Nanite 构建路径为算法参考，输入和输出由本项目独立处理。
 
 版本对照分为两条线：**UE 5.3.2 源码用于对照构建算法**；原始工程 `ref/` 中的 **UE 5.5 教程导出样例用于对照 Vulkan 渲染器的文件布局**。UE 5.3.2 的函数入口见 [算法对照笔记](docs/ue532-algorithm.md)，两种输出文件的字段见 [文件格式](docs/format.md)。
 
@@ -11,16 +11,16 @@ BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角�
                               ↓
                      分组 → 简化 → 重分簇（逐级重复）
                               ↓
-                     LOD DAG → 分页 + 四叉 BVH → 文件对
+                     LOD DAG → 分页 + 四叉 BVH → 单文件 .nanitemesh
 ```
 
 1. **读取网格**（[`app/obj.cpp`](app/obj.cpp)、[`src/build.cpp`](src/build.cpp)）。校验三角面和索引，保留对象空间坐标与三角形绕序。构建阶段使用位置和三角形索引，Mip 0 保存输入的完整几何。
 2. **构建 Mip 0**（[`src/partition.cpp`](src/partition.cpp)）。按端点位置匹配方向相反的边，建立加权三角形邻接图；再按 Morton 顺序补充低权重的空间连接。几何位置用于查找邻接；打包时把原始顶点索引重映射为各 cluster 的局部索引。用 METIS 递归二分，每个 cluster 最多包含 **128 个三角形、256 个顶点**。
 3. **逐级生成粗网格**（[`src/dag.cpp`](src/dag.cpp)、[`src/simplify.cpp`](src/simplify.cpp)）。当前级的 cluster 按共享边和空间邻近性分组。组内按位置焊接，锁住跨组边界和接触点，再用纯位置 QEM（Quadric Error Metrics，二次误差度量）进行边折叠，以约一半三角形为目标。归约后的网格重新分簇，生成下一 mip；无法有效归约的组保留为终止组，并继续参与邻组的边界保护。
 4. **记录替换关系和 LOD 误差**（[`src/dag.cpp`](src/dag.cpp)）。一次归约可以用多个粗 cluster 替换一组细 cluster，因此形成多对多的 LOD DAG。每次替换共用一个序列化 LOD 球和一个切换阈值。阈值取子级最大误差加上本次归约的顶点轨迹位移估计，再向上舍入为 FP16。锁定的边界使相邻组可以独立选择粗细级别。
-5. **分页、构建 BVH 并写文件**（[`src/layout.cpp`](src/layout.cpp)、[`src/format.cpp`](src/format.cpp)）。按 64 KiB 的预算打包页面，将组拆成页内连续的 cluster 范围，再用四叉 BVH 索引这些范围。BVH 内部只有在后代使用同一个序列化 LOD 球且阈值均为有限值时，才聚合有限阈值用于提前剔除。`.nanitemesh` 写入顶点、索引和 cluster 级 LOD 数据，`.bvh` 写入包围体、剔除阈值和页内引用。
+5. **分页、构建 BVH 并打包单文件**（[`src/layout.cpp`](src/layout.cpp)、[`src/format.cpp`](src/format.cpp)）。按 64 KiB 的预算打包页面，将组拆成页内连续的 cluster 范围，再用四叉 BVH 索引这些范围。BVH 内部只有在后代使用同一个序列化 LOD 球且阈值均为有限值时，才聚合有限阈值用于提前剔除。最终合并写入单个自描述的 `.nanitemesh` (v1) 文件：80 字节文件头（魔数、版本、绕序、包围盒、树深与段偏移）+ BVH 段 + ClusterPageData 段。
 
-**DAG 决定哪些 cluster 成组替换，BVH 决定如何快速找到并剔除它们。** Vulkan 渲染器通过两份文件中的 LOD 球和阈值选择一组覆盖网格的 cluster（LOD cut），同一画面可以同时使用多个 mip。
+**DAG 决定哪些 cluster 成组替换，BVH 决定如何快速找到并剔除它们。** Vulkan 渲染器从单一 `.nanitemesh` 文件中读取 BVH 与 ClusterPageData 两段数据，通过 LOD 球和阈值选择一组覆盖网格的 cluster（LOD cut），同一画面可以同时使用多个 mip。
 
 ## 与 UE 5.3.2 的区别
 
@@ -49,14 +49,14 @@ BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角�
 ```powershell
 cmake --preset msvc-x64
 cmake --build --preset release
-.\build\msvc-x64\Release\nanite_build.exe "C:\path\to\mesh.obj" --out .\out\demo\mesh
+.\build\msvc-x64\Release\nanite_build.exe "C:\path\to\mesh.obj" --out .\out\demo\mesh.nanitemesh
 ```
 
-导出生成 `out/demo/mesh.nanitemesh` 和 `out/demo/mesh.bvh`。重新导出时请选择新的输出前缀，以保留已有文件对。
+导出生成单个自描述的 `out/demo/mesh.nanitemesh` 文件（若 `--out` 未带 `.nanitemesh` 后缀会自动补全）。重新导出时请选择新的输出路径，以防误覆写已有文件。
 
 - `--mip0-only`：只导出最细级，适合核对几何、绕序和基础渲染。
 - `--no-bvh-lod-prune`：保留完整 LOD DAG，关闭 BVH 内部的提前 LOD 剔除，适合与默认导出比较选中的 cluster 集合。
-- **配合 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 渲染**：将导出的 `<name>.bvh` 与 `<name>.nanitemesh` 放置到 `NaniteWithVulkan/resource/` 目录下，使用命令行参数 `--mesh resource/<name>`（例如 `--mesh resource/bun` 或 `--mesh resource/dragon`）直接渲染。
+- **配合 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 渲染**：将导出的 `<name>.nanitemesh` 放置到 `NaniteWithVulkan/resource/` 目录下，使用命令行参数 `--mesh resource/<name>.nanitemesh`（例如 `--mesh resource/bun.nanitemesh` 或 `--mesh resource/dragon.nanitemesh`）直接渲染。
 
 ### 关于 LOD Error 与 UE 原生构建的差异说明
 
