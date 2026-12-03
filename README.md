@@ -1,6 +1,6 @@
 # BuildNaniteMesh
 
-BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角化的静态 OBJ 转成 `.nanitemesh`（分页后的 cluster 几何数据）和 `.bvh`（层次剔除数据），供 `NaniteWithVulkan` 渲染器直接读取。工程用 CMake 构建，以 UE 5.3.2 的静态网格 Nanite 构建路径为算法参考，输入和输出由本项目独立处理。
+BuildNaniteMesh 是一个独立的 C++20 Nanite 网格构建器。它将三角化的静态 OBJ 转成 `.nanitemesh`（分页后的 cluster 几何数据）和 `.bvh`（层次剔除数据），供配套的 Vulkan 渲染器 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 直接读取。工程用 CMake 构建，以 UE 5.3.2 的静态网格 Nanite 构建路径为算法参考，输入和输出由本项目独立处理。
 
 版本对照分为两条线：**UE 5.3.2 源码用于对照构建算法**；原始工程 `ref/` 中的 **UE 5.5 教程导出样例用于对照 Vulkan 渲染器的文件布局**。UE 5.3.2 的函数入口见 [算法对照笔记](docs/ue532-algorithm.md)，两种输出文件的字段见 [文件格式](docs/format.md)。
 
@@ -56,7 +56,7 @@ cmake --build --preset release
 
 - `--mip0-only`：只导出最细级，适合核对几何、绕序和基础渲染。
 - `--no-bvh-lod-prune`：保留完整 LOD DAG，关闭 BVH 内部的提前 LOD 剔除，适合与默认导出比较选中的 cluster 集合。
-- **配合 `NaniteWithVulkan` 渲染**：将导出的 `<name>.bvh` 与 `<name>.nanitemesh` 放置到 `NaniteWithVulkan/resource/` 目录下，使用命令行参数 `--mesh resource/<name>`（例如 `--mesh resource/bun` 或 `--mesh resource/dragon`）直接渲染。
+- **配合 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 渲染**：将导出的 `<name>.bvh` 与 `<name>.nanitemesh` 放置到 `NaniteWithVulkan/resource/` 目录下，使用命令行参数 `--mesh resource/<name>`（例如 `--mesh resource/bun` 或 `--mesh resource/dragon`）直接渲染。
 
 ### 关于 LOD Error 与 UE 原生构建的差异说明
 
