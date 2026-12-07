@@ -21,12 +21,6 @@ constexpr std::uint32_t page_budget = 64 * 1024;
 constexpr std::size_t max_bvh_nodes = 65536; // Tutorial per-frame queue size, one instance.
 constexpr std::size_t max_candidate_clusters = 262144;
 
-Box bounds_of(std::span<const Slice> slices) {
-    auto box = slices.front().bounds;
-    for (const auto& slice : slices.subspan(1)) box = unite(box, slice.bounds);
-    return box;
-}
-
 Slice internal(std::span<const Slice> children, Box box, Id ref, bool prune) {
     Slice out{sphere_of(box), box, half_minus_one, half_inf, ref, internal_tag};
     if (!prune) return out;
@@ -43,38 +37,147 @@ Slice internal(std::span<const Slice> children, Box box, Id ref, bool prune) {
     return out;
 }
 
-Id make_node(std::span<Slice> slices, std::vector<Node>& nodes, bool prune, Id id = internal_tag) {
-    if (id == internal_tag) {
-        if (nodes.size() == max_bvh_nodes) throw std::overflow_error("BVH exceeds renderer queue capacity for one instance");
-        id = static_cast<Id>(nodes.size());
-        nodes.emplace_back();
+using MipBuckets = std::array<Ids, max_mip + 1>;
+constexpr auto fanout = std::tuple_size_v<Node>;
+
+// Allocate a complete four-way tree with at most one partially filled node.
+std::array<std::size_t, fanout> child_sizes(std::size_t count) {
+    std::size_t top = fanout;
+    while (top <= count / fanout) top *= fanout;
+    const auto small = top / fanout;
+    auto excess = count - top;
+    std::array<std::size_t, fanout> sizes;
+    for (auto it = sizes.rbegin(); it != sizes.rend(); ++it) {
+        const auto added = std::min(excess, top - small);
+        *it = small + added;
+        excess -= added;
     }
-    if (slices.size() <= 4) {
-        std::copy(slices.begin(), slices.end(), nodes[id].begin());
+    return sizes;
+}
+
+struct BvhItem {
+    Box bounds;
+    std::array<Id, fanout> children{};
+    std::size_t count = 0;
+};
+
+class Hierarchy {
+public:
+    Hierarchy(std::span<const Slice> leaves, bool prune) : leaves_(leaves), prune_(prune) {
+        items_.reserve(leaves.size());
+        for (const auto& leaf : leaves) items_.push_back({leaf.bounds});
+    }
+
+    std::vector<Node> build(MipBuckets& buckets) {
+        Ids entries;
+        for (auto& bucket : buckets) {
+            if (bucket.empty()) continue;
+            const auto root = split(bucket, true);
+            const auto& item = items_[root];
+            if (item.count == 0 || item.count == fanout) {
+                entries.push_back(root);
+            } else {
+                // A partially filled mip root does not need its own level.
+                entries.insert(entries.end(), item.children.begin(), item.children.begin() + item.count);
+            }
+        }
+        auto root = split(entries, false);
+        if (items_[root].count == 0) root = branch(entries);
+        emit(root); // Only reachable nodes are emitted, starting at index zero.
+        return std::move(nodes_);
+    }
+
+private:
+    Box bounds_of(std::span<const Id> ids) const {
+        auto box = items_[ids.front()].bounds;
+        for (auto id : ids.subspan(1)) box = unite(box, items_[id].bounds);
+        return box;
+    }
+
+    double area(std::span<const Id> ids) const {
+        const auto box = bounds_of(ids);
+        const double x = double(box.max[0]) - box.min[0];
+        const double y = double(box.max[1]) - box.min[1];
+        const double z = double(box.max[2]) - box.min[2];
+        return 2 * (x * y + x * z + y * z);
+    }
+
+    void sort_split(std::span<Id> ids, std::size_t first_size) const {
+        const auto sort_axis = [&](unsigned axis) {
+            std::sort(ids.begin(), ids.end(), [&](Id a, Id b) {
+                const auto& aa = items_[a].bounds;
+                const auto& bb = items_[b].bounds;
+                const auto x = std::midpoint(aa.min[axis], aa.max[axis]);
+                const auto y = std::midpoint(bb.min[axis], bb.max[axis]);
+                return std::tie(x, a) < std::tie(y, b);
+            });
+        };
+        unsigned best_axis = 0;
+        double best_cost = 0;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            sort_axis(axis);
+            const auto cost = area(ids.first(first_size)) + area(ids.subspan(first_size));
+            if (axis == 0 || cost < best_cost) {
+                best_axis = axis;
+                best_cost = cost;
+            }
+        }
+        if (best_axis != 2) sort_axis(best_axis);
+    }
+
+    Id branch(std::span<const Id> children) {
+        BvhItem item{bounds_of(children)};
+        item.count = children.size();
+        std::copy(children.begin(), children.end(), item.children.begin());
+        const auto id = static_cast<Id>(items_.size());
+        items_.push_back(item);
         return id;
     }
-    auto bounds = bounds_of(slices);
-    unsigned axis = 0;
-    for (unsigned i = 1; i < 3; ++i)
-        if (double(bounds.max[i]) - bounds.min[i] > double(bounds.max[axis]) - bounds.min[axis]) axis = i;
-    std::sort(slices.begin(), slices.end(), [&](const Slice& a, const Slice& b) {
-        const auto x = std::midpoint(a.bounds.min[axis], a.bounds.max[axis]);
-        const auto y = std::midpoint(b.bounds.min[axis], b.bounds.max[axis]);
-        return std::tie(x, a.ref) < std::tie(y, b.ref);
-    });
-    for (unsigned slot = 0; slot < 4; ++slot) {
-        const auto first = slices.size() * slot / 4;
-        auto child = slices.subspan(first, slices.size() * (slot + 1) / 4 - first);
-        if (child.size() == 1) {
-            nodes[id][slot] = child.front();
-        } else {
-            const auto box = bounds_of(child);
-            const auto ref = make_node(child, nodes, prune);
-            nodes[id][slot] = internal(child, box, ref, prune);
+
+    Id split(std::span<Id> ids, bool spatial_sort) {
+        if (ids.size() == 1) return ids.front();
+        if (ids.size() <= fanout) return branch(ids);
+        const auto sizes = child_sizes(ids.size());
+        if (spatial_sort) {
+            // Two binary splits produce the four buckets with the precomputed sizes.
+            const auto middle = sizes[0] + sizes[1];
+            sort_split(ids, middle);
+            sort_split(ids.first(middle), sizes[0]);
+            sort_split(ids.subspan(middle), sizes[2]);
         }
+        std::array<Id, fanout> children;
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < fanout; ++i) {
+            children[i] = split(ids.subspan(offset, sizes[i]), spatial_sort);
+            offset += sizes[i];
+        }
+        return branch(children);
     }
-    return id;
-}
+
+    Id emit(Id item_id) {
+        if (nodes_.size() == max_bvh_nodes)
+            throw std::overflow_error("BVH exceeds renderer queue capacity for one instance");
+        const auto id = static_cast<Id>(nodes_.size());
+        nodes_.emplace_back();
+        const auto& item = items_[item_id];
+        for (std::size_t slot = 0; slot < item.count; ++slot) {
+            const auto child = item.children[slot];
+            if (items_[child].count == 0) {
+                nodes_[id][slot] = leaves_[child];
+            } else {
+                const auto ref = emit(child);
+                nodes_[id][slot] = internal(std::span(nodes_[ref]).first(items_[child].count),
+                                            items_[child].bounds, ref, prune_);
+            }
+        }
+        return id;
+    }
+
+    std::span<const Slice> leaves_;
+    bool prune_;
+    std::vector<BvhItem> items_;
+    std::vector<Node> nodes_;
+};
 
 } // namespace
 
@@ -84,12 +187,11 @@ BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> gro
         throw std::overflow_error("Cluster count exceeds renderer candidate capacity for one instance");
     std::vector<Page> pages(1);
     std::vector<Slice> leaves;
+    MipBuckets buckets;
     std::vector<bool> packed(clusters.size());
     std::uint32_t used = 4;
-    std::vector<Node> nodes(1);
     for (const auto& group : groups) {
         if (group.mip > max_mip || group.clusters.empty()) throw std::logic_error("Invalid group for serialization");
-        const auto first_leaf = leaves.size();
         Slice* part = nullptr;
         for (auto id : group.clusters) {
             if (id >= clusters.size() || packed[id]) throw std::logic_error("Invalid or repeated group member");
@@ -105,6 +207,7 @@ BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> gro
             const auto bounds = box_of(mesh.positions);
             if (!part) {
                 const auto address = static_cast<Id>(((pages.size() - 1) << 8) | pages.back().size());
+                buckets[group.mip].push_back(static_cast<Id>(leaves.size()));
                 leaves.push_back({group.lod_bounds, bounds, group.min_error, group.max_parent_error, address, group.mip << 9});
                 part = &leaves.back();
             }
@@ -113,20 +216,10 @@ BuildResult layout(std::span<const Cluster> clusters, std::span<const Group> gro
             used += size;
             pages.back().push_back(id);
         }
-        // Only group the page fragments of a finite transition; they have identical
-        // LOD operands by construction. Leave terminal/Mip0-only partitions spatially sorted.
-        if (prune && group.max_parent_error != half_inf && leaves.size() - first_leaf > 1) {
-            auto parts = std::span(leaves).subspan(first_leaf);
-            const auto box = bounds_of(parts);
-            const auto ref = make_node(parts, nodes, true);
-            const auto slice = internal(parts, box, ref, true);
-            leaves.resize(first_leaf);
-            leaves.push_back(slice);
-        }
     }
     if (leaves.empty() || std::find(packed.begin(), packed.end(), false) != packed.end())
         throw std::logic_error("Hierarchy does not cover all clusters");
-    make_node(leaves, nodes, prune, 0);
+    const auto nodes = Hierarchy(leaves, prune).build(buckets);
     return encode(clusters, pages, nodes, mesh_bounds, ccw_outward);
 }
 
