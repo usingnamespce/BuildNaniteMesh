@@ -3,6 +3,7 @@
 BuildNaniteMesh 是一个独立的 C++20 Nanite 网格离线构建器，可将三角化 OBJ 模型编译为单个自描述的 `.nanitemesh`（v1）容器文件（含 80 字节文件头、四叉 BVH 剔除树与分页 Cluster 几何数据），供配套的 Vulkan 渲染器 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 直接加载渲染。
 
 算法设计参考 UE 5.3.2 的静态网格 Nanite 构建路径：
+- 核心原理解析与代码导读见 [LEARN.md](LEARN.md)
 - 各阶段算法与 UE 5.3.2 的详细对照见 [UE 5.3.2 算法对照](docs/ue532-algorithm.md)
 - `.nanitemesh` (v1) 二进制布局见 [文件格式说明](docs/format.md)
 
@@ -68,3 +69,7 @@ NaniteWithVulkan.exe --mesh resource/<name>.nanitemesh
 因此对于高曲率或密集曲面模型（如 Stanford Bunny、Stanford Dragon），本构建器导出的相对 LOD 误差通常比 UE5 原生导出大 **20 ~ 80 倍**：
 - 在 `LOD Error = 1.0 px` 下，模型会较保守地停留在 Mip 0，需拉远相机才会切换；
 - 在 [NaniteWithVulkan](https://github.com/usingnamespce/NaniteWithVulkan) 中观察近中距离的多级 LOD 切换时，建议将 **`LOD Error (px)` 设为 `8.0 ~ 16.0`**（渲染器默认值已设为 `10.0 px`，并支持在 ImGui 中实时调至 `32.0 px`）。
+
+## License
+
+本项目采用 [MIT License](LICENSE) 开源。
